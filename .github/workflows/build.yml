@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       sgdk_ref:    { description: "SGDK git ref (tag / branch / SHA)", required: true, default: "master" }
-      release_tag: { description: "Release tag to publish in THIS repo", required: true }
+      release_tag: { description: "Release tag to publish in THIS repo (a master commit: master-YYYYMMDD-HHMM-<sha8>, commit time UTC)", required: true }
   workflow_call:
     inputs:
       sgdk_ref:    { type: string, required: true }

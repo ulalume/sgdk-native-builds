@@ -26,6 +26,10 @@ Build logic mirrors `sgdk-setup.sh` (build tools + `makelib.gen`).
 **Coverage:** tags since v2.00 + master are pre-built; any other commit is built
 on demand via `build.yml`.
 
+**Tags:** SGDK version tags keep their name (`v2.11`); a master commit is
+`master-YYYYMMDD-HHMM-<sha8>` (commit time, UTC). Releases made before this form
+are `master-<sha8>` and stay as they are.
+
 ## Config
 
 gcc 13 only. Update `TOOLCHAIN_TAG` / `MACCER_TAG` in `build.yml` when those repos
