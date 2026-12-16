@@ -40,14 +40,30 @@ missing_platforms() {
   done
 }
 
+# Release tag for SGDK master commit SHA committed at ISO-DATE: master-YYYYMMDD-HHMM-<sha8>
+# (committer time, UTC). GitHub orders releases of one day by tag name, descending, so the time
+# in the name keeps them newest first. Tags made before this form are master-<sha8>.
+master_tag_for() {
+  local stamp
+  stamp="$(date -u -d "$2" +%Y%m%d-%H%M)" && [ -n "$stamp" ] && [ -n "$1" ] \
+    || { echo "::error::bad master commit '$1' '$2'" >&2; return 1; }
+  echo "master-$stamp-${1:0:8}"
+}
+
+# Filter: the <sha8> of each master release tag on stdin, old form master-<sha8> or new form
+# master-YYYYMMDD-HHMM-<sha8>; other lines print nothing.
+master_tag_sha8s() {
+  sed -n -E 's/^master-([0-9]{8}-[0-9]{4}-)?([0-9a-f]{8})$/\2/p'
+}
+
 # Publish release RID and decide the Latest badge in the same request, so it is never briefly
-# Latest with the wrong value. Only the build of the CURRENT SGDK master HEAD (master-<sha8>)
-# takes it; version tags and older master builds (backfilled later by wall-clock) never do.
+# Latest with the wrong value. Only the build of the CURRENT SGDK master HEAD (either master tag
+# form) takes it; version tags and older master builds (backfilled later by wall-clock) never do.
 publish_release() {
   local tag="$1" rid="$2" head latest
   head="$(gh api "repos/${SGDK_REPO:?}/commits/master" --jq '.sha')" && [ -n "$head" ] \
     || { echo "::error::could not resolve ${SGDK_REPO} master" >&2; return 1; }
-  if [ "$tag" = "master-${head:0:8}" ]; then latest=true; else latest=false; fi
+  if [ "$(master_tag_sha8s <<<"$tag")" = "${head:0:8}" ]; then latest=true; else latest=false; fi
   gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
       -F draft=false -f make_latest="$latest" >/dev/null || return 1
   echo "published $tag (make_latest=$latest)"

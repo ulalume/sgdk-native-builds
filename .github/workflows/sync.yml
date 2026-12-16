@@ -2,14 +2,17 @@ name: sync
 
 # Pre-build coverage. The discover job plans the build set from four sources:
 #   1. Every SGDK tag >= v1.70 (first with common.mk).
-#   2. The latest master commit (rolling "bleeding edge" -> master-<sha>, always kept so
+#   2. The latest master commit (rolling "bleeding edge" -> master-<time>-<sha>, always kept so
 #      `setup --version master`-style use always has a build; gets the Latest badge).
-#   3. NEW build-relevant master commits since the newest master-<sha> we've already built
+#   3. NEW build-relevant master commits since the newest master build we've already made
 #      (FORWARD-ONLY, path-filtered): any commit in <baseline>..master that touches a build
 #      input (src/inc/res/tools/common.mk/md.ld/makelib.gen/makefile.gen) becomes its own
-#      master-<sha>. This captures intermediate master states between cron runs without
+#      master-<time>-<sha>. This captures intermediate master states between cron runs without
 #      rebuilding commits that don't change the bundle (docs, samples, .bat, etc.). We do NOT
 #      backfill history before the baseline — only commits newer than what we've built.
+#   Master tags are master-YYYYMMDD-HHMM-<sha8> (commit time, UTC; see master_tag_for in
+#   release-lib.sh). Older releases are master-<sha8>; a sha built under either form counts
+#   as built and is never rebuilt under the other name.
 #   4. Any EXISTING release missing a platform asset (so releases cut before a platform
 #      existed — e.g. windows — get backfilled; this includes drafts a failed build left behind).
 #      A draft that already has every bundle is not rebuilt: the publish-drafts job publishes it.
@@ -28,7 +31,7 @@ permissions:
 env:
   SGDK_REPO: "Stephane-D/SGDK"
   # SGDK paths whose changes can affect the built bundle (libmd.a / native tools / shipped
-  # makefiles). A master commit touching ANY of these is built as its own master-<sha>;
+  # makefiles). A master commit touching ANY of these is built as its own master release;
   # commits touching only docs/samples/.bat/etc. are skipped as build-identical.
   #   src        -> library C/asm/z80 sources (incl. src/boot)
   #   inc res    -> library headers + resources
@@ -67,13 +70,14 @@ jobs:
         shell: bash
         run: |
           set -ex
+          source .ci/.github/scripts/release-lib.sh
 
           # SGDK tags from v1.70 (first with common.mk) upward: v1.70/1.80/1.90 + v2.x+.
           # Excludes v1.65 and older (different build structure / pre-common.mk).
           tags=$(gh api --paginate "repos/${SGDK_REPO}/tags" --jq '.[].name' | grep -E '^v(1\.[789]0|[2-9][0-9]*\.[0-9])' || true)
-          # latest master commit -> rolling per-commit release tag
-          master_sha=$(gh api "repos/${SGDK_REPO}/commits/master" --jq '.sha')
-          master_tag="master-${master_sha:0:8}"
+          # latest master commit -> rolling per-commit release tag master-YYYYMMDD-HHMM-<sha8>
+          master_commit=$(gh api "repos/${SGDK_REPO}/commits/master" --jq '"\(.sha) \(.commit.committer.date)"')
+          master_tag=$(master_tag_for "${master_commit%% *}" "${master_commit#* }")
 
           # releases that already exist in THIS repo
           existing=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1000 --json tagName --jq '.[].tagName' || true)
@@ -93,7 +97,8 @@ jobs:
           # backfill older history. If we've built no master commit yet (or the newest built one
           # isn't on current master, e.g. after a force-push), baseline stays empty and we add
           # nothing extra; the master_tag item above still seeds HEAD as the next baseline.
-          built_master=$(printf '%s\n' "$existing" | sed -n 's/^master-//p' | grep -v '^$' || true)
+          # sha8 of every master release, old (master-<sha8>) and new (master-<time>-<sha8>) form
+          built_master=$(printf '%s\n' "$existing" | master_tag_sha8s)
           baseline=""
           if [ -n "$built_master" ]; then
             while IFS= read -r full; do
@@ -102,20 +107,28 @@ jobs:
           fi
           newmaster_tags=""
           if [ -n "$baseline" ]; then
-            # commits in baseline..master (baseline excluded) touching a build input -> master-<sha8>
-            newmaster_tags=$(git -C sgdk-src log --format='%H' "${baseline}..origin/master" -- $BUILD_PATHS \
-                             | grep -v '^$' | sed 's/^\(........\).*/master-\1/' || true)
+            # commits in baseline..master (baseline excluded) touching a build input -> master tag
+            while read -r full date; do
+              [ -n "$full" ] && newmaster_tags+="$(master_tag_for "$full" "$date")"$'\n'
+            done < <(git -C sgdk-src log --format='%H %cI' "${baseline}..origin/master" -- $BUILD_PATHS)
           fi
+          # A sha already released under any master tag form is not planned again under a new name
+          # (e.g. master-d63c5bd2 covers d63c5bd2: no master-20261121-1020-d63c5bd2 is made).
+          new_master=""
+          while IFS= read -r t; do
+            [ -z "$t" ] && continue
+            grep -qxF "$(master_tag_sha8s <<<"$t")" <<<"$built_master" || new_master+="$t"$'\n'
+          done <<<"$(printf '%s\n' "$master_tag" "$newmaster_tags")"
 
           # Candidates = upstream tags + latest master + new build-relevant master commits + every
           # existing release (dedup, drop blanks). Quoted vars keep each tag on its own line.
-          candidates=$(printf '%s\n' "$tags" "$master_tag" "$newmaster_tags" "$existing" | sort -u | grep -v '^$' || true)
+          candidates=$(printf '%s\n' "$tags" "$new_master" "$existing" | sort -u | grep -v '^$' || true)
 
           items=()
           while IFS= read -r tag; do
             [ -z "$tag" ] && continue
-            # ref to build: master-<sha> -> <sha> ; version tag -> itself
-            case "$tag" in master-*) ref="${tag#master-}" ;; *) ref="$tag" ;; esac
+            # ref to build: master-<sha> / master-<time>-<sha> -> <sha> ; version tag -> itself
+            case "$tag" in master-*) ref="${tag##*-}" ;; *) ref="$tag" ;; esac
             # build if NOT yet released, OR released-but-incomplete; skip released-and-complete
             if grep -qxF "$tag" <<<"$existing"; then
               grep -qxF "$tag" <<<"$incomplete" || continue
